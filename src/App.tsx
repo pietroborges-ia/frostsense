@@ -181,15 +181,16 @@ export default function App() {
         }));
       }
 
-      // Atualiza status de alerta
-      setIsAlertActive(Boolean(atualData.status_alerta));
+      // Atualiza status de alerta considerando Faixa Ideal entre 1.0°C e 5.0°C
+      const isAlert = atualData.temperatura < 1.0 || atualData.temperatura > 5.0;
+      setIsAlertActive(isAlert);
       setLastSyncTime(formatTimestampPtBR(atualData.timestamp));
 
-      // Acionamento sonoro se alerta foi ativado
-      if (atualData.status_alerta && !prevAlertRef.current && audioEnabled) {
+      // Acionamento sonoro apenas quando a temperatura for menor que 1.0°C ou maior que 5.0°C
+      if (isAlert && !prevAlertRef.current && audioEnabled) {
         frostAudio.playHazardWarning('temp_danger');
       }
-      prevAlertRef.current = Boolean(atualData.status_alerta);
+      prevAlertRef.current = isAlert;
     } catch {
       // API Offline - mantém valores de fallback seguros sem quebrar a tela
       setApiStatus('error');
@@ -210,10 +211,10 @@ export default function App() {
     return () => clearInterval(pollInterval);
   }, [audioEnabled]);
 
-  // Cronômetro para condição de risco térmico
+  // Cronômetro para condição de risco térmico (menor que 1.0°C ou maior que 5.0°C)
   useEffect(() => {
     const interval = setInterval(() => {
-      if (isAlertActive || telemetry.temperature > 5.0) {
+      if (telemetry.temperature < 1.0 || telemetry.temperature > 5.0) {
         setSecondsAboveLimit((prev) => {
           const next = prev + 1;
           if (next === HAZARD_TEMP_THRESHOLD_SEC && audioEnabled) {
@@ -235,31 +236,8 @@ export default function App() {
     await fetchTelemetryFromApi(true);
   };
 
-  // Simulação rápida para testes caso API esteja offline
-  const simulateScenario = (temp: number, simulatedTrend: TempTrend = 'stable', alert = false) => {
-    setTrend(simulatedTrend);
-    setIsAlertActive(alert);
-    setTelemetry((prev) => {
-      const newMax = Math.max(prev.max_temp_24h, temp);
-      const newMin = Math.min(prev.min_temp_24h, temp);
-      const newAvg = Math.round(((newMax + newMin) / 2) * 10) / 10;
-      return {
-        ...prev,
-        temperature: temp,
-        max_temp_24h: newMax,
-        min_temp_24h: newMin,
-        avg_temp_24h: newAvg,
-        timestamp: new Date().toISOString(),
-      };
-    });
-    setLastSyncTime(formatCurrentTime());
-    if (alert && audioEnabled) {
-      frostAudio.playHazardWarning('temp_danger');
-    }
-  };
-
-  // Condição de Alerta: definido pela API (status_alerta) ou limites térmicos
-  const isOutOfRange = isAlertActive || telemetry.temperature > 5.0 || (telemetry.temperature > 0 && telemetry.temperature < 1.0);
+  // Condição de Alerta: Faixa Ideal entre 1.0°C e 5.0°C (ativa alerta apenas se < 1.0°C ou > 5.0°C)
+  const isOutOfRange = isAlertActive || telemetry.temperature < 1.0 || telemetry.temperature > 5.0;
 
   // Detecta se estamos monitorando freezer (temperatura negativa) para ajustar escala e rótulos
   const isFreezerScale = telemetry.temperature <= 0;
@@ -546,7 +524,7 @@ export default function App() {
                   className="text-6xl sm:text-7xl font-extrabold tracking-tight text-slate-900 font-mono tabular-nums leading-none select-all"
                   style={{ textShadow: '0 2px 10px rgba(15, 23, 42, 0.04)' }}
                 >
-                  {telemetry.temperature > 0 ? `+${telemetry.temperature.toFixed(1)}` : telemetry.temperature.toFixed(1)}
+                  {telemetry.temperature.toFixed(1)}
                 </span>
                 <span className="text-3xl sm:text-4xl font-semibold text-slate-400 font-sans tracking-normal select-none">
                   °C
@@ -766,7 +744,7 @@ export default function App() {
                     Máxima
                   </span>
                   <span className="text-xl sm:text-2xl font-bold font-mono text-orange-600 tracking-tight">
-                    {telemetry.max_temp_24h > 0 ? `+${telemetry.max_temp_24h.toFixed(1)}` : telemetry.max_temp_24h.toFixed(1)}°C
+                    {telemetry.max_temp_24h.toFixed(1)}°C
                   </span>
                 </div>
 
@@ -776,7 +754,7 @@ export default function App() {
                     Mínima
                   </span>
                   <span className="text-xl sm:text-2xl font-bold font-mono text-sky-600 tracking-tight">
-                    {telemetry.min_temp_24h > 0 ? `+${telemetry.min_temp_24h.toFixed(1)}` : telemetry.min_temp_24h.toFixed(1)}°C
+                    {telemetry.min_temp_24h.toFixed(1)}°C
                   </span>
                 </div>
 
@@ -786,7 +764,7 @@ export default function App() {
                     Média
                   </span>
                   <span className="text-xl sm:text-2xl font-bold font-mono text-emerald-700 tracking-tight">
-                    {telemetry.avg_temp_24h > 0 ? `+${telemetry.avg_temp_24h.toFixed(1)}` : telemetry.avg_temp_24h.toFixed(1)}°C
+                    {telemetry.avg_temp_24h.toFixed(1)}°C
                   </span>
                 </div>
               </div>
@@ -817,7 +795,13 @@ export default function App() {
                   const points = historyChronological.map((item, idx) => {
                     const x = padding + (idx / (historyChronological.length - 1)) * (chartW - padding * 2);
                     const y = chartH - padding - ((item.temperatura - minT) / range) * (chartH - padding * 2);
-                    return { x, y, temp: item.temperatura, time: item.timestamp, alert: item.status_alerta };
+                    return {
+                      x,
+                      y,
+                      temp: item.temperatura,
+                      time: item.timestamp,
+                      alert: item.temperatura < 1.0 || item.temperatura > 5.0,
+                    };
                   });
 
                   const pathD = points.reduce((acc, p, idx) => {
@@ -918,27 +902,18 @@ export default function App() {
 
         </section>
 
-        {/* 5. SIMULAÇÃO RÁPIDA (Opcional para testes locais) */}
+        {/* 5. REFERÊNCIAS DE OPERAÇÃO (Indicadores fixos apenas informativos) */}
         <div className="pt-1 flex items-center justify-center gap-2 text-xs flex-wrap">
-          <span className="text-slate-500 font-medium">Testar simulação:</span>
-          <button
-            onClick={() => simulateScenario(-18.5, 'stable', false)}
-            className="px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-slate-700 font-semibold border border-slate-200/80 transition-all cursor-pointer shadow-2xs"
-          >
+          <span className="text-slate-500 font-medium">Referências de operação:</span>
+          <span className="px-2.5 py-1 rounded-lg bg-white/80 text-slate-700 font-semibold border border-slate-200/80 shadow-2xs select-none">
             Ideal (-18.5°C)
-          </button>
-          <button
-            onClick={() => simulateScenario(-23.0, 'down', false)}
-            className="px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-sky-800 font-semibold border border-sky-200/80 transition-all cursor-pointer shadow-2xs"
-          >
+          </span>
+          <span className="px-2.5 py-1 rounded-lg bg-white/80 text-sky-800 font-semibold border border-sky-200/80 shadow-2xs select-none">
             Forte (-23.0°C)
-          </button>
-          <button
-            onClick={() => simulateScenario(-9.5, 'up', true)}
-            className="px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-rose-800 font-semibold border border-rose-200/80 transition-all cursor-pointer shadow-2xs"
-          >
+          </span>
+          <span className="px-2.5 py-1 rounded-lg bg-white/80 text-rose-800 font-semibold border border-rose-200/80 shadow-2xs select-none">
             Alerta (-9.5°C ⚠️)
-          </button>
+          </span>
         </div>
 
         {/* Rodapé */}
