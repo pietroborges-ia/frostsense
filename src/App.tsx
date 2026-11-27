@@ -12,11 +12,15 @@ import {
   Volume2,
   VolumeX,
   Flame,
+  Snowflake,
   ArrowUpRight,
   ArrowDownRight,
   Wifi,
   Activity,
   Server,
+  FileText,
+  Download,
+  Filter,
 } from 'lucide-react';
 import { frostAudio } from './utils/audio';
 import { SnowParticles } from './components/SnowParticles';
@@ -28,6 +32,14 @@ export interface LeituraAPI {
   unidade: string;
   status_alerta: boolean;
   timestamp: string;
+}
+
+export interface LogAuditoriaItem {
+  data_hora: string;
+  nivel: string;
+  evento: string;
+  temperatura: string;
+  mensagem: string;
 }
 
 type TempTrend = 'stable' | 'up' | 'down';
@@ -72,6 +84,13 @@ export default function App() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>('--:--');
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+
+  // Estados do Relatório de Auditoria (.log)
+  const [logDataInicio, setLogDataInicio] = useState<string>('');
+  const [logDataFim, setLogDataFim] = useState<string>('');
+  const [logTipo, setLogTipo] = useState<string>('TODOS');
+  const [logsAuditoria, setLogsAuditoria] = useState<LogAuditoriaItem[]>([]);
+  const [isLoadingLogs, setIsLoadingLogs] = useState<boolean>(false);
 
   // Armazena valor anterior para detectar disparos de alarme
   const prevAlertRef = useRef<boolean>(false);
@@ -181,12 +200,12 @@ export default function App() {
         }));
       }
 
-      // Atualiza status de alerta considerando Faixa Ideal entre 1.0°C e 5.0°C
-      const isAlert = atualData.temperatura < 1.0 || atualData.temperatura > 5.0;
+      // Atualiza status de alerta considerando Faixa Ideal entre 0.0°C e 4.0°C
+      const isAlert = atualData.temperatura < 0.0 || atualData.temperatura > 4.0;
       setIsAlertActive(isAlert);
       setLastSyncTime(formatTimestampPtBR(atualData.timestamp));
 
-      // Acionamento sonoro apenas quando a temperatura for menor que 1.0°C ou maior que 5.0°C
+      // Acionamento sonoro apenas quando a temperatura for menor que 0.0°C ou maior que 4.0°C
       if (isAlert && !prevAlertRef.current && audioEnabled) {
         frostAudio.playHazardWarning('temp_danger');
       }
@@ -211,10 +230,10 @@ export default function App() {
     return () => clearInterval(pollInterval);
   }, [audioEnabled]);
 
-  // Cronômetro para condição de risco térmico (menor que 1.0°C ou maior que 5.0°C)
+  // Cronômetro para condição de risco térmico (menor que 0.0°C ou maior que 4.0°C)
   useEffect(() => {
     const interval = setInterval(() => {
-      if (telemetry.temperature < 1.0 || telemetry.temperature > 5.0) {
+      if (telemetry.temperature < 0.0 || telemetry.temperature > 4.0) {
         setSecondsAboveLimit((prev) => {
           const next = prev + 1;
           if (next === HAZARD_TEMP_THRESHOLD_SEC && audioEnabled) {
@@ -236,23 +255,72 @@ export default function App() {
     await fetchTelemetryFromApi(true);
   };
 
-  // Condição de Alerta: Faixa Ideal entre 1.0°C e 5.0°C (ativa alerta apenas se < 1.0°C ou > 5.0°C)
-  const isOutOfRange = isAlertActive || telemetry.temperature < 1.0 || telemetry.temperature > 5.0;
+  // Busca registros do Relatório de Auditoria (GET /logs)
+  const fetchLogsAuditoria = async () => {
+    setIsLoadingLogs(true);
+    try {
+      const params = new URLSearchParams();
+      if (logDataInicio) params.append('data_inicio', logDataInicio);
+      if (logDataFim) params.append('data_fim', logDataFim);
+      if (logTipo && logTipo !== 'TODOS') params.append('tipo', logTipo);
 
-  // Detecta se estamos monitorando freezer (temperatura negativa) para ajustar escala e rótulos
-  const isFreezerScale = telemetry.temperature <= 0;
-  const minScale = isFreezerScale ? -25 : -4;
-  const maxScale = isFreezerScale ? -5 : 10;
+      const queryString = params.toString();
+      const url = `${API_BASE_URL}/logs${queryString ? `?${queryString}` : ''}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data: LogAuditoriaItem[] = await res.json();
+        setLogsAuditoria(data);
+      }
+    } catch {
+      // Mantém lista atual caso API esteja inacessível
+    } finally {
+      setIsLoadingLogs(false);
+    }
+  };
+
+  // Dispara download do arquivo .log filtrado (GET /logs/download)
+  const handleDownloadLogs = () => {
+    const params = new URLSearchParams();
+    if (logDataInicio) params.append('data_inicio', logDataInicio);
+    if (logDataFim) params.append('data_fim', logDataFim);
+    if (logTipo && logTipo !== 'TODOS') params.append('tipo', logTipo);
+
+    const queryString = params.toString();
+    const url = `${API_BASE_URL}/logs/download${queryString ? `?${queryString}` : ''}`;
+    window.open(url, '_blank');
+  };
+
+  useEffect(() => {
+    fetchLogsAuditoria();
+  }, []);
+
+  // Condições térmicas: Faixa Ideal entre 0.0°C e 4.0°C
+  const isColdAlert = telemetry.temperature < 0.0;
+  const isHotAlert = telemetry.temperature > 4.0;
+  const isAlert = isColdAlert || isHotAlert;
+  const isOutOfRange = isAlertActive || isAlert;
+
+  // Escala unificada da régua/onda (-10°C a 12°C)
+  const minScale = -10;
+  const maxScale = 12;
   const clampedPercent = Math.max(0, Math.min(100, ((telemetry.temperature - minScale) / (maxScale - minScale)) * 100));
 
-  const statusConfig = isOutOfRange
+  const statusConfig = isColdAlert
     ? {
-      label: 'Alerta de Temperatura',
-      desc: isAlertActive
-        ? 'Atenção · Limite térmico ultrapassado no sensor!'
-        : telemetry.temperature > 5.0
-          ? 'Temperatura elevada · Risco de deterioração de alimentos'
-          : 'Temperatura muito baixa · Risco de congelamento',
+      label: 'Alerta: Muito Frio (Geado)',
+      desc: 'Atenção · Temperatura negativa detectada no sensor!',
+      badgeClass:
+        'bg-sky-50/95 text-sky-800 border-sky-300 shadow-[0_2px_14px_rgba(14,165,233,0.18)]',
+      dotClass: 'bg-sky-500 shadow-[0_0_8px_#0ea5e9]',
+      gradientText: 'from-sky-600 via-cyan-600 to-blue-700',
+      pointerBg: '#0284C7',
+      borderTint: 'border-sky-300',
+      icon: <Snowflake className="w-3.5 h-3.5 text-sky-600 shrink-0" />,
+    }
+    : isHotAlert || isOutOfRange
+    ? {
+      label: 'Alerta: Temperatura Elevada',
+      desc: 'Temperatura elevada · Risco de deterioração de alimentos',
       badgeClass:
         'bg-rose-50/95 text-rose-800 border-rose-300 shadow-[0_2px_14px_rgba(244,63,94,0.18)]',
       dotClass: 'bg-rose-500 shadow-[0_0_8px_#f43f5e]',
@@ -263,9 +331,7 @@ export default function App() {
     }
     : {
       label: 'Temperatura Ideal',
-      desc: isFreezerScale
-        ? 'Congelamento seguro · Temperatura abaixo do limite'
-        : 'Conservação segura · Alimentos protegidos',
+      desc: 'Conservação segura · Alimentos protegidos',
       badgeClass:
         'bg-emerald-50/90 text-emerald-800 border-emerald-200/90 shadow-[0_2px_10px_rgba(16,185,129,0.12)]',
       dotClass: 'bg-emerald-500 shadow-[0_0_8px_#10b981]',
@@ -325,7 +391,14 @@ export default function App() {
   const waveAreaD = `${wavePathD} L ${waveWidth} ${waveHeight} L 0 ${waveHeight} Z`;
 
   // Configuração do Orbe de Luz
-  const orbConfig = isOutOfRange
+  const orbConfig = isColdAlert
+    ? {
+      color: '#0284C7',
+      glowColor: '#38BDF8',
+      pulseHalo: 'rgba(56, 189, 248, 0.5)',
+      label: 'Geado',
+    }
+    : isHotAlert || isOutOfRange
     ? {
       color: '#EA580C',
       glowColor: '#FB923C',
@@ -469,24 +542,34 @@ export default function App() {
           </div>
         )}
 
-        {/* 2. ALERTA CRÍTICO SE HOUVER RISCO TÉRMICO OU STATUS_ALERTA DA API */}
-        {(isTempHazard || isAlertActive) && (
-          <div className="rounded-3xl bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 text-white p-5 shadow-lg shadow-rose-500/20 flex items-start gap-3.5 animate-pulse">
+        {/* 2. ALERTA CRÍTICO SE HOUVER RISCO TÉRMICO (FRIO/GEADO OU QUENTE) */}
+        {(isTempHazard || isAlertActive || isAlert) && (
+          <div
+            className={`rounded-3xl p-5 shadow-lg flex items-start gap-3.5 animate-pulse ${
+              isColdAlert
+                ? 'bg-gradient-to-r from-sky-600 via-cyan-600 to-blue-700 text-white shadow-sky-500/20'
+                : 'bg-gradient-to-r from-rose-600 via-rose-500 to-amber-600 text-white shadow-rose-500/20'
+            }`}
+          >
             <div className="p-2 bg-white/20 rounded-xl shrink-0 mt-0.5">
-              <Flame className="w-5 h-5 text-white" />
+              {isColdAlert ? (
+                <Snowflake className="w-5 h-5 text-white" />
+              ) : (
+                <Flame className="w-5 h-5 text-white" />
+              )}
             </div>
             <div className="flex-1">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="font-bold text-sm uppercase tracking-wide">
-                  Alerta: Limite Térmico Violado
+                  {isColdAlert ? 'Alerta: Congelamento Detectado' : 'Alerta: Limite Térmico Violado'}
                 </h3>
                 <span className="font-mono text-xs bg-white/25 px-2 py-0.5 rounded-full font-bold">
-                  {isAlertActive ? 'Alerta Ativo no Sensor' : `${formatDuration(secondsAboveLimit)} acima do limite`}
+                  {isAlertActive ? 'Alerta Ativo no Sensor' : `${formatDuration(secondsAboveLimit)} fora da faixa`}
                 </span>
               </div>
-              <p className="text-xs text-rose-100 mt-1 leading-relaxed font-normal">
-                {isFreezerScale
-                  ? 'A temperatura do freezer ultrapassou o limite seguro recomendado. Verifique o isolamento térmico e a vedação da porta.'
+              <p className={`text-xs mt-1 leading-relaxed font-normal ${isColdAlert ? 'text-sky-100' : 'text-rose-100'}`}>
+                {isColdAlert
+                  ? 'A temperatura está negativa (abaixo de 0.0°C). Risco de congelamento excessivo no compartimento.'
                   : 'A geladeira está acima da temperatura segura. Verifique o fechamento da porta para proteger os alimentos.'}
               </p>
             </div>
@@ -501,7 +584,7 @@ export default function App() {
           <div className="flex items-center justify-between gap-3 pb-5 border-b border-slate-100/90">
             <div>
               <h2 className="text-base sm:text-[17px] font-bold text-slate-900 tracking-tight">
-                {isFreezerScale ? 'Temperatura do Freezer' : 'Temperatura da Geladeira'}
+                Temperatura da Geladeira
               </h2>
               <span className="text-[11px] text-slate-400 font-mono">
                 Sensor: {telemetry.device_id}
@@ -558,9 +641,10 @@ export default function App() {
                 <defs>
                   <linearGradient id="waveLineGradient" x1="0%" y1="0%" x2="100%" y2="0%">
                     <stop offset="0%" stopColor="#38BDF8" />
-                    <stop offset="35%" stopColor="#0EA5E9" />
-                    <stop offset="52%" stopColor="#10B981" />
-                    <stop offset="70%" stopColor="#F59E0B" />
+                    <stop offset="40%" stopColor="#0EA5E9" />
+                    <stop offset="46%" stopColor="#10B981" />
+                    <stop offset="63%" stopColor="#10B981" />
+                    <stop offset="72%" stopColor="#F59E0B" />
                     <stop offset="100%" stopColor="#EF4444" />
                   </linearGradient>
 
@@ -585,10 +669,10 @@ export default function App() {
                   className="transition-all duration-700 ease-out"
                 />
 
-                {/* Marcadores de Faixa Segura */}
+                {/* Marcadores de Faixa Segura (0.0°C a 4.0°C) */}
                 {(() => {
-                  const safeMinTarget = isFreezerScale ? -22 : 1.0;
-                  const safeMaxTarget = isFreezerScale ? -14 : 5.0;
+                  const safeMinTarget = 0.0;
+                  const safeMaxTarget = 4.0;
                   const safeMinX = 35 + ((safeMinTarget - minScale) / (maxScale - minScale)) * (waveWidth - 70);
                   const safeMaxX = 35 + ((safeMaxTarget - minScale) / (maxScale - minScale)) * (waveWidth - 70);
                   return (
@@ -686,10 +770,10 @@ export default function App() {
               <div className="flex flex-col items-start">
                 <span className="font-semibold text-sky-800 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
-                  {isFreezerScale ? 'Congelador Forte' : 'Muito Frio'}
+                  Congelador Forte / Geado
                 </span>
                 <span className="text-[10px] font-mono text-slate-400 mt-0.5">
-                  {isFreezerScale ? '< -22.0°C' : '< 1.0°C'}
+                  {'< 0.0°C'}
                 </span>
               </div>
 
@@ -699,17 +783,17 @@ export default function App() {
                   Faixa Ideal
                 </span>
                 <span className="text-[10px] font-mono text-emerald-700/80 mt-0.5 font-semibold">
-                  {isFreezerScale ? '-22°C a -14°C' : '1.0°C – 5.0°C'}
+                  0.0°C – 4.0°C
                 </span>
               </div>
 
               <div className="flex flex-col items-end">
                 <span className="font-semibold text-amber-800 flex items-center gap-1">
-                  {isFreezerScale ? 'Alerta / Quente' : 'Muito Quente'}
+                  Alerta / Quente
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                 </span>
                 <span className="text-[10px] font-mono text-slate-400 mt-0.5">
-                  {isFreezerScale ? '> -12.0°C' : '> 5.0°C'}
+                  {'> 4.0°C'}
                 </span>
               </div>
             </div>
@@ -795,12 +879,18 @@ export default function App() {
                   const points = historyChronological.map((item, idx) => {
                     const x = padding + (idx / (historyChronological.length - 1)) * (chartW - padding * 2);
                     const y = chartH - padding - ((item.temperatura - minT) / range) * (chartH - padding * 2);
+                    const pointColor =
+                      item.temperatura > 4.0
+                        ? '#EF4444'
+                        : item.temperatura < 0.0
+                        ? '#0284C7'
+                        : '#10B981';
                     return {
                       x,
                       y,
                       temp: item.temperatura,
                       time: item.timestamp,
-                      alert: item.temperatura < 1.0 || item.temperatura > 5.0,
+                      color: pointColor,
                     };
                   });
 
@@ -827,7 +917,7 @@ export default function App() {
                             cx={p.x}
                             cy={p.y}
                             r={idx === points.length - 1 ? 3.5 : 2}
-                            fill={p.alert ? '#EF4444' : idx === points.length - 1 ? '#0284C7' : '#38BDF8'}
+                            fill={p.color}
                             stroke="#FFFFFF"
                             strokeWidth="1"
                           />
@@ -902,17 +992,175 @@ export default function App() {
 
         </section>
 
+        {/* 4.1 RELATÓRIO DE AUDITORIA (.LOG) */}
+        <section className="crystal-plate rounded-3xl p-5 sm:p-6 shadow-xs">
+          <div className="flex items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100/90">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-sky-100 to-cyan-50 border border-sky-100/80 flex items-center justify-center text-sky-700 shadow-2xs shrink-0">
+                <FileText className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight">
+                  Relatório de Auditoria (.log)
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Histórico de eventos térmicos e conectividade do ESP32
+                </p>
+              </div>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200/80">
+              {logsAuditoria.length} {logsAuditoria.length === 1 ? 'registro' : 'registros'}
+            </span>
+          </div>
+
+          {/* Barra de Filtros */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-3">
+            <div className="flex flex-col">
+              <label className="text-[11px] font-semibold text-slate-500 mb-1">
+                Data inicial
+              </label>
+              <input
+                type="date"
+                value={logDataInicio}
+                onChange={(e) => setLogDataInicio(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/90 border border-slate-200/90 text-xs text-slate-700 font-mono focus:outline-none focus:border-sky-400"
+              />
+            </div>
+
+            <div className="flex flex-col">
+              <label className="text-[11px] font-semibold text-slate-500 mb-1">
+                Data final
+              </label>
+              <input
+                type="date"
+                value={logDataFim}
+                onChange={(e) => setLogDataFim(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/90 border border-slate-200/90 text-xs text-slate-700 font-mono focus:outline-none focus:border-sky-400"
+              />
+            </div>
+
+            <div className="flex flex-col">
+              <label className="text-[11px] font-semibold text-slate-500 mb-1">
+                Tipo de evento
+              </label>
+              <select
+                value={logTipo}
+                onChange={(e) => setLogTipo(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/90 border border-slate-200/90 text-xs text-slate-700 font-medium focus:outline-none focus:border-sky-400"
+              >
+                <option value="TODOS">Todos</option>
+                <option value="ALERTA_QUENTE">{'Alerta Quente (> 4.0°C)'}</option>
+                <option value="CONGELADOR_FORTE">{'Congelador Forte (< 0.0°C)'}</option>
+                <option value="DESCONEXAO">Desconexão</option>
+                <option value="RECONEXAO">Reconexão</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Botões de Ação */}
+          <div className="flex items-center justify-end gap-2 mb-4 flex-wrap">
+            <button
+              onClick={fetchLogsAuditoria}
+              disabled={isLoadingLogs}
+              className="crystal-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-slate-950 cursor-pointer disabled:opacity-50"
+            >
+              <Filter className="w-3.5 h-3.5 text-sky-700" />
+              <span>{isLoadingLogs ? 'Filtrando...' : 'Filtrar'}</span>
+            </button>
+
+            <button
+              onClick={handleDownloadLogs}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white shadow-2xs transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Baixar Relatório (.log)</span>
+            </button>
+          </div>
+
+          {/* Tabela / Lista de Registros com Rolagem */}
+          <div className="rounded-2xl bg-slate-50/80 border border-slate-200/70 overflow-hidden">
+            {logsAuditoria.length === 0 ? (
+              <div className="py-8 px-4 text-center text-xs text-slate-500 font-medium">
+                Nenhum registro encontrado para o período selecionado
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-100/95 backdrop-blur-xs text-[11px] font-bold text-slate-600 uppercase tracking-wider border-b border-slate-200/80">
+                    <tr>
+                      <th className="py-2.5 px-3">Data/Hora</th>
+                      <th className="py-2.5 px-3">Evento</th>
+                      <th className="py-2.5 px-3">Temperatura</th>
+                      <th className="py-2.5 px-3">Mensagem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/60">
+                    {logsAuditoria.map((item, idx) => {
+                      const badgeConfig =
+                        item.evento === 'ALERTA_QUENTE'
+                          ? {
+                              label: 'Alerta Quente',
+                              classes: 'bg-rose-50 text-rose-800 border-rose-200',
+                            }
+                          : item.evento === 'DESCONEXAO'
+                          ? {
+                              label: 'Desconexão',
+                              classes: 'bg-rose-50 text-rose-800 border-rose-200',
+                            }
+                          : item.evento === 'CONGELADOR_FORTE'
+                          ? {
+                              label: 'Congelador Forte',
+                              classes: 'bg-sky-50 text-sky-800 border-sky-200',
+                            }
+                          : item.evento === 'RECONEXAO'
+                          ? {
+                              label: 'Reconexão',
+                              classes: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+                            }
+                          : {
+                              label: item.evento,
+                              classes: 'bg-slate-100 text-slate-700 border-slate-200',
+                            };
+
+                      return (
+                        <tr key={idx} className="hover:bg-white/70 transition-colors">
+                          <td className="py-2 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                            {item.data_hora}
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeConfig.classes}`}
+                            >
+                              {badgeConfig.label}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[11px] font-semibold text-slate-800 whitespace-nowrap">
+                            {item.temperatura}
+                          </td>
+                          <td className="py-2 px-3 text-[11px] text-slate-600">
+                            {item.mensagem}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* 5. REFERÊNCIAS DE OPERAÇÃO (Indicadores fixos apenas informativos) */}
         <div className="pt-1 flex items-center justify-center gap-2 text-xs flex-wrap">
           <span className="text-slate-500 font-medium">Referências de operação:</span>
-          <span className="px-2.5 py-1 rounded-lg bg-white/80 text-slate-700 font-semibold border border-slate-200/80 shadow-2xs select-none">
-            Ideal (-18.5°C)
-          </span>
           <span className="px-2.5 py-1 rounded-lg bg-white/80 text-sky-800 font-semibold border border-sky-200/80 shadow-2xs select-none">
-            Forte (-23.0°C)
+            {'Congelador Forte (< 0.0°C ❄️)'}
+          </span>
+          <span className="px-2.5 py-1 rounded-lg bg-white/80 text-emerald-800 font-semibold border border-emerald-200/80 shadow-2xs select-none">
+            Ideal (0.0°C a 4.0°C)
           </span>
           <span className="px-2.5 py-1 rounded-lg bg-white/80 text-rose-800 font-semibold border border-rose-200/80 shadow-2xs select-none">
-            Alerta (-9.5°C ⚠️)
+            {'Alerta / Quente (> 4.0°C ⚠️)'}
           </span>
         </div>
 
